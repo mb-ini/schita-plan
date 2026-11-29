@@ -102,6 +102,21 @@ button, input, select { font: inherit; color: inherit; }
 .note { color: var(--muted); font-size: 12px; margin: 6px 0 0; max-width: 62ch; }
 #plan { width: 100%; height: auto; display: block; touch-action: none; user-select: none; }
 #plan .mach { cursor: grab; }
+/* ruler: a measured distance on the plan and in 3D */
+.rbtn { margin-left: auto; border: 1px solid var(--line); background: var(--sheet); border-radius: 7px; padding: 3px 10px; min-height: 30px; cursor: pointer;
+  font: 500 12.5px var(--f-body); color: var(--muted); display: inline-flex; align-items: center; gap: 5px; }
+.rbtn[aria-pressed="true"] { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
+.rbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#plan.ruling, #plan.ruling .mach, #plan.ruling .bo, #plan.ruling .tw, #plan.ruling .td { cursor: crosshair !important; }
+#rg .rln { stroke: var(--accent); stroke-linecap: round; }
+#rg .rln.live { stroke-dasharray: 4 3; }
+#rg .rpt { fill: var(--accent); stroke: var(--sheet); }
+#rg .rhit { fill: transparent; cursor: move; }
+#rg .rtx { fill: var(--ink); font-family: var(--f-mono); font-weight: 600; paint-order: stroke; stroke: var(--sheet); stroke-linejoin: round; }
+#rg .rtx2 { fill: var(--muted); font-family: var(--f-mono); font-weight: 500; paint-order: stroke; stroke: var(--sheet); stroke-linejoin: round; }
+.rout { font-family: var(--f-mono); font-variant-numeric: tabular-nums; color: var(--ink); }
+.lbl.rl3 { border-color: var(--accent); }
+.lbl.rl3 .lt { font-family: var(--f-mono); font-weight: 600; }
 .checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .checks li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: start; padding: 7px 9px; border-radius: 8px; background: var(--chip); }
 .pill { font: 600 11px/1 var(--f-body); padding: 4px 7px; border-radius: 999px; min-width: 58px; text-align: center; letter-spacing: .02em; margin-top: 1px; }
@@ -182,6 +197,7 @@ textarea.copy { width: 100%; min-height: 140px; margin-top: 8px; font: 12px/1.4 
     <div class="view" id="view">
       <canvas id="c" aria-label="Spațiul ales, în 3D. Trage obiectele ca să le muți."></canvas>
       <div class="labels" id="labels"></div>
+      <div class="labels" id="rulerLbl3"></div>
       <div class="cams">
         <div class="seg" role="group" aria-label="Unghiul camerei">
           <button type="button" data-cam="iso" aria-pressed="true">3D</button>
@@ -191,6 +207,7 @@ textarea.copy { width: 100%; min-height: 140px; margin-top: 8px; font: 12px/1.4 
         </div>
         <div class="seg" role="group" aria-label="Afișare">
           <button type="button" id="tLabels" aria-pressed="true">Etichete</button>
+          <button type="button" id="tRuler3" aria-pressed="false" title="Măsoară distanța dintre două puncte în 3D">Riglă</button>
         </div>
       </div>
       <div class="hint"><span id="hintTxt">Atinge geamul, ușa sau ușa unui aparat ca s-o deschizi; trage aparatele ca să le muți; rotește și apropie cu degetele sau cu mouse-ul</span>
@@ -209,8 +226,9 @@ textarea.copy { width: 100%; min-height: 140px; margin-top: 8px; font: 12px/1.4 
         <p class="note pairnote" id="pairNote"></p>
       </section>
       <section>
-        <h2>Planul, de sus <span class="tag">la scară</span></h2>
+        <h2>Planul, de sus <span class="tag">la scară</span><button type="button" class="rbtn" id="tRuler2" aria-pressed="false" title="Măsoară distanța dintre două puncte de pe plan">Riglă</button></h2>
         <svg id="plan" viewBox="0 0 10 10" role="img" aria-label="Planul debaralei, cu aparatele"></svg>
+        <p class="note rout" id="rulerOut2" aria-live="polite" hidden></p>
         <p class="note" id="planNote">Poți trage aparatele și aici. Liniile galbene arată distanțele până la pereți; arcele arată cât se deschid geamul, ușa debaralei și ușile aparatelor.</p>
       </section>
 
@@ -1038,7 +1056,7 @@ function loop(now) {
   need = false;
   fadeWalls();
   renderer.render(scene, camera);
-  updateLabels();
+  updateLabels(); ruler3Label();
 }
 
 /* dragging in 3D */
@@ -1061,6 +1079,7 @@ function classify(obj) {
 }
 function setupDrag() {
   canvas.addEventListener('pointerdown', ev => {
+    if (RL.on3) { RL.tap3 = { x: ev.clientX, y: ev.clientY, id: ev.pointerId }; return; }
     if (SPACE !== 'debara') return balDown(ev);
     if (!C.machGroup) return;
     pointerHit(ev);
@@ -1078,6 +1097,7 @@ function setupDrag() {
     }
   });
   canvas.addEventListener('pointermove', ev => {
+    if (RL.on3) { ruler3Hover(ev); return; }
     if (!tap || ev.pointerId !== tap.id) return;
     if (tap.bal) return balMove(ev);
     if (!tap.moved && Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) > 6) tap.moved = true;
@@ -1088,6 +1108,11 @@ function setupDrag() {
     }
   });
   const end = ev => {
+    if (RL.on3) {
+      const t3 = RL.tap3; RL.tap3 = null;
+      if (t3 && ev.type === 'pointerup' && ev.pointerId === t3.id && Math.hypot(ev.clientX - t3.x, ev.clientY - t3.y) < 6) ruler3Pick(ev);
+      return;
+    }
     if (!tap || ev.pointerId !== tap.id) return;
     const t = tap; tap = null;
     if (t.bal) return balEnd(t, ev);
@@ -1249,17 +1274,19 @@ function drawPlan(ck) {
   h += dimLine(midx, r.z1, midx, L, fmt(L - r.z1), 1);
   // wall names
   h += `<text x="${W / 2}" y="${-tW1 - 3}" class="lb" text-anchor="middle">peretele 1</text>`;
-  plan.innerHTML = h;
+  plan.innerHTML = h; ruler2Append();
 }
 function setupPlanDrag() {
   let pd = null;
   const toPlan = ev => { const pt = plan.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY; const m = plan.getScreenCTM(); return m ? pt.matrixTransform(m.inverse()) : null; };
   let bd = null;
   plan.addEventListener('click', ev => {
+    if (RL.on2) return;
     if (SPACE !== 'debara') { const tp = ev.target.closest('.tp'); if (tp) togglePane(tp.dataset.pane); return; }
     if (ev.target.closest('.tw')) toggleWin(); else if (ev.target.closest('.td')) toggleDoor();
   });
   plan.addEventListener('pointerdown', ev => {
+    if (RL.on2) return ruler2Down(ev);
     if (SPACE !== 'debara') {
       const g = ev.target.closest('.bo'); if (!g) { if (!ev.target.closest('.tp') && ST().sel) selectObj(null); return; }
       const p = toPlan(ev), o = ST().objs.find(q => q.id === g.dataset.id); if (!p || !o) return;
@@ -1271,6 +1298,7 @@ function setupPlanDrag() {
     pd = { dx: cx - p.x, dz: cz - p.y, id: ev.pointerId }; plan.setPointerCapture(ev.pointerId); ev.preventDefault();
   });
   plan.addEventListener('pointermove', ev => {
+    if (RL.on2) return ruler2Move(ev);
     if (bd && ev.pointerId === bd.id) {
       if (!bd.moved && Math.hypot(ev.clientX - bd.x, ev.clientY - bd.y) > 4) bd.moved = true;
       if (!bd.moved) return;
@@ -1283,6 +1311,7 @@ function setupPlanDrag() {
     Object.assign(S, place(S, p.x + pd.dx, p.y + pd.dz)); update('pos');
   });
   const end = ev => {
+    if (RL.on2) return ruler2Up(ev);
     if (bd && ev.pointerId === bd.id) { const t = bd; bd = null; try { plan.releasePointerCapture(ev.pointerId); } catch (e) {} if (t.moved) updateB('end'); else if (ev.type === 'pointerup') selectObj(t.oid); return; }
     if (!pd) return; pd = null; try { plan.releasePointerCapture(ev.pointerId); } catch (e) {} save();
   };
@@ -1921,7 +1950,7 @@ function drawPlanB(ck) {
     h += `</g>`;
   }
   const rn = sp.roomAt; h += `<text x="${rn[0]}" y="${rn[1]}" class="lb" text-anchor="middle">${sp.roomName}</text>`;
-  plan.innerHTML = h;
+  plan.innerHTML = h; ruler2Append();
 }
 function ckB(ck, name) { const c = (ck || []).find(x => x.id === 'win' && x.title.startsWith(name)); return c ? c.st : 'ok'; }
 
@@ -2054,8 +2083,9 @@ function setSpace(id, first) {
   $('#planNote').textContent = deb ? 'Poți trage aparatele și aici. Liniile galbene arată distanțele până la pereți; arcele arată cât se deschid geamul, ușa debaralei și ușile aparatelor.'
     : 'Poți trage obiectele și aici, iar o foaie de geam o deschizi atingând-o. Arcele arată cât se deschid foile; liniile punctate arată locul de care e nevoie sub bară, în spatele scaunelor și în fața comodei; linia galbenă e trecerea liberă.';
   $('#sub').textContent = deb ? SUBLINE : BAL[id].sub;
-  $('#hintTxt').textContent = deb ? 'Atinge geamul, ușa sau ușa unui aparat ca s-o deschizi; trage aparatele ca să le muți; rotește și apropie cu degetele sau cu mouse-ul'
-    : 'Atinge un obiect ca să-l alegi și trage-l ca să-l muți; atinge o foaie de geam ca s-o deschizi; rotește și apropie cu degetele sau cu mouse-ul';
+  RL.pts2 = []; RL.live2 = null; RL.pts3 = []; RL.hov3 = null;
+  $('#hintTxt').textContent = RL.on3 ? 'Riglă: atinge două puncte pe pereți, pe aparate sau pe pardoseală; capetele se prind de colțuri. A treia atingere începe din nou; rotirea camerei merge ca de obicei.' : hintDefault();
+  if (C.rul) ruler3Draw();
   document.querySelector('[data-cam="door"]').textContent = deb ? 'Din ușă' : BAL[id].fromCam;
   $('#aDoor').hidden = !deb; $('#aMach').hidden = !deb; $('#aWin').disabled = false;
   plan.setAttribute('aria-label', deb ? 'Planul debaralei, cu aparatele' : `Planul: ${BAL[id].name.toLowerCase()}, cu obiectele`);
@@ -2068,6 +2098,208 @@ window.addEventListener('hashchange', () => {
   const byHash = Object.fromEntries(Object.entries(HASH).map(([k, v]) => [v, k])), id = byHash[location.hash.replace('#', '')];
   if (id && id !== SPACE) setSpace(id);
 });
+
+/* ---------- ruler: distance between two points, on the plan and in 3D ----------
+   Ported from the apartment plan (Schiță apartament 2): the first tap sets one end, the second the other,
+   the ends can be dragged and snap to corners, edges and pipe or socket marks; a tap elsewhere starts again. */
+const RL = { on2: false, pts2: [], live2: null, drag2: -1, id2: null, k2: '', on3: false, pts3: [], tap3: null, hov3: null };
+const svgNS = 'http://www.w3.org/2000/svg';
+const pxPerUnit = () => { const vb = plan.viewBox.baseVal, w = plan.getBoundingClientRect().width; return vb && vb.width && w ? w / vb.width : 1; };
+function planPt(ev) { const pt = plan.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY; const m = plan.getScreenCTM(); if (!m) return null; const q = pt.matrixTransform(m.inverse()); return [q.x, q.y]; }
+// corners and edges of what is drawn on the plan, in plan units (cm)
+function snapGeo2() {
+  const base = plan.getScreenCTM(); if (!base) return { pts: [], segs: [] };
+  const inv = base.inverse(), pts = [], segs = [];
+  plan.querySelectorAll('rect, line, polygon, polyline, path, circle').forEach(el => {
+    if (el.closest('#rg') || el.closest('title') || /\b(dl|tw|td|fan)\b/.test(el.getAttribute('class') || '')) return;
+    const sc = el.getScreenCTM(); if (!sc) return;
+    const m = inv.multiply(sc), T = (x, y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f], n = a => +(el.getAttribute(a) || 0);
+    let P = [], closed = false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'rect') { const x = n('x'), y = n('y'), w = n('width'), h = n('height'); if (!(w > 0 && h > 0)) return; P = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]; closed = true; }
+    else if (tag === 'line') P = [[n('x1'), n('y1')], [n('x2'), n('y2')]];
+    else if (tag === 'circle') { pts.push(T(n('cx'), n('cy'))); return; }
+    else if (tag === 'polygon' || tag === 'polyline') { const v = (el.getAttribute('points') || '').trim().split(/[\s,]+/).map(Number); for (let i = 0; i + 1 < v.length; i += 2) P.push([v[i], v[i + 1]]); closed = tag === 'polygon'; }
+    else {   // only straight paths (M, L, H, V, Z); the arcs are swing areas, not things to measure to
+      const d = el.getAttribute('d') || ''; if (!/^[MLHVZmlhvz\d\s.,eE+-]+$/.test(d)) return;
+      let x = 0, y = 0; const tk = d.match(/[MLHVZmlhvz]|-?[\d.]+(?:e[+-]?\d+)?/g) || []; let cmd = 'M';
+      for (let i = 0; i < tk.length;) {
+        if (/[A-Za-z]/.test(tk[i])) { cmd = tk[i++]; if (cmd === 'Z' || cmd === 'z') { closed = true; continue; } }
+        const up = cmd.toUpperCase(), rel = cmd !== up;
+        if (up === 'H') { x = (rel ? x : 0) + +tk[i++]; } else if (up === 'V') { y = (rel ? y : 0) + +tk[i++]; }
+        else { const a = +tk[i++], b = +tk[i++]; x = (rel ? x : 0) + a; y = (rel ? y : 0) + b; }
+        P.push([x, y]);
+      }
+    }
+    P = P.map(([x, y]) => T(x, y));
+    pts.push(...P);
+    for (let i = 0; i + 1 < P.length; i++) segs.push([P[i], P[i + 1]]);
+    if (closed && P.length > 2) segs.push([P[P.length - 1], P[0]]);
+  });
+  return { pts, segs };
+}
+function snap2(p, from) {
+  // the nearest corner or edge within a few pixels wins; a corner gets a small head start, so ends land on corners without hunting for them
+  const ppu = pxPerUnit(), k = 11 / ppu, G = RL.geo || (RL.geo = snapGeo2());
+  let v = null, dv = Infinity, e = null, de = Infinity;
+  for (const q of G.pts) { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < dv) { dv = d; v = q; } }
+  for (const [a, b] of G.segs) {
+    const vx = b[0] - a[0], vy = b[1] - a[1], L2 = vx * vx + vy * vy; if (L2 < 1e-6) continue;
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L2)), q = [a[0] + t * vx, a[1] + t * vy], d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (d < de) { de = d; e = q; }
+  }
+  if (v && dv < k && dv <= de + 3 / ppu) return { p: v.slice(), k: 'colț' };
+  if (e && de < k * 0.8) {
+    // on an edge, keep the measurement straight if the other end is almost level with it
+    if (from && Math.abs(e[0] - from[0]) < 4 / ppu && Math.abs(e[1] - from[1]) > Math.abs(e[0] - from[0])) return { p: [from[0], e[1]], k: 'margine' };
+    if (from && Math.abs(e[1] - from[1]) < 4 / ppu && Math.abs(e[0] - from[0]) > Math.abs(e[1] - from[1])) return { p: [e[0], from[1]], k: 'margine' };
+    return { p: e, k: 'margine' };
+  }
+  if (from) {
+    if (Math.abs(p[0] - from[0]) < k * 0.7) return { p: [from[0], Math.round(p[1] * 2) / 2], k: 'drept' };
+    if (Math.abs(p[1] - from[1]) < k * 0.7) return { p: [Math.round(p[0] * 2) / 2, from[1]], k: 'drept' };
+  }
+  return { p: [Math.round(p[0] * 2) / 2, Math.round(p[1] * 2) / 2], k: '' };
+}
+function ruler2Append() {
+  const old = plan.querySelector('#rg'); if (old) old.remove();
+  RL.geo = null;
+  const out = $('#rulerOut2');
+  if (!RL.on2) { out.hidden = true; return; }
+  const u = px => px / pxPerUnit(), [a, b0] = RL.pts2, b = b0 || RL.live2;
+  let h = '';
+  if (a && b && Math.hypot(b[0] - a[0], b[1] - a[1]) > 0.05) {
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    const nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L, off = u(14), sgn = ny > 0 ? -1 : 1;
+    h += `<line class="rln${b0 ? '' : ' live'}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke-width="${u(2.2)}"/>`;
+    const tx = mx + nx * off * sgn, ty = my + ny * off * sgn;
+    h += `<text class="rtx" x="${tx}" y="${ty}" text-anchor="middle" dominant-baseline="middle" font-size="${u(13)}" stroke-width="${u(3.5)}">${fmt(L)} cm</text>`;
+    const dx = Math.abs(b[0] - a[0]), dy = Math.abs(b[1] - a[1]);
+    if (dx > 0.5 && dy > 0.5) h += `<text class="rtx2" x="${tx}" y="${ty + u(14)}" text-anchor="middle" dominant-baseline="middle" font-size="${u(10.5)}" stroke-width="${u(3)}">↔ ${fmt(dx)}  ↕ ${fmt(dy)}</text>`;
+  }
+  RL.pts2.forEach((p, i) => { h += `<g data-rh="${i}"><circle class="rhit" cx="${p[0]}" cy="${p[1]}" r="${u(18)}"/><circle class="rpt" cx="${p[0]}" cy="${p[1]}" r="${u(5.5)}" stroke-width="${u(2)}"/></g>`; });
+  if (!b0 && RL.live2) h += `<circle class="rpt" cx="${RL.live2[0]}" cy="${RL.live2[1]}" r="${u(3.5)}" stroke-width="${u(1.5)}" opacity=".8"/>`;
+  const g = document.createElementNS(svgNS, 'g'); g.id = 'rg'; g.innerHTML = h; plan.appendChild(g);
+  out.hidden = false;
+  if (RL.pts2.length === 2) {
+    const [p, q] = RL.pts2, dx = Math.abs(q[0] - p[0]), dy = Math.abs(q[1] - p[1]);
+    out.textContent = `Distanța: ${fmt(Math.hypot(q[0] - p[0], q[1] - p[1]))} cm` + (dx > 0.5 && dy > 0.5 ? ` (pe plan: ${fmt(dx)} stânga–dreapta, ${fmt(dy)} sus–jos)` : '') +
+      '. Trage capetele ca să le potrivești; o atingere în altă parte începe din nou.';
+  } else out.textContent = RL.pts2.length ? 'Atinge al doilea punct.' : 'Atinge primul punct. Capetele se prind de colțuri, de pereți și de semnele de pe plan (robinet, priză, țevi).';
+}
+function ruler2Down(ev) {
+  const p = planPt(ev); if (!p) return;
+  ev.preventDefault();
+  const near = RL.pts2.findIndex(q => Math.hypot(q[0] - p[0], q[1] - p[1]) * pxPerUnit() < 20);
+  RL.geo = snapGeo2();
+  if (RL.pts2.length === 2 && near >= 0) RL.drag2 = near;
+  else if (RL.pts2.length === 1) { RL.pts2.push(snap2(p, RL.pts2[0]).p); RL.drag2 = 1; }
+  else { RL.pts2 = [snap2(p, null).p]; RL.drag2 = 0; }
+  RL.live2 = null; RL.id2 = ev.pointerId;
+  try { plan.setPointerCapture(ev.pointerId); } catch (e) {}
+  const geo = RL.geo; ruler2Append(); RL.geo = geo;
+}
+function ruler2Move(ev) {
+  const p = planPt(ev); if (!p) return;
+  if (RL.drag2 >= 0 && ev.pointerId === RL.id2) {
+    const other = RL.pts2[1 - RL.drag2]; RL.pts2[RL.drag2] = snap2(p, other || null).p;
+  } else if (RL.pts2.length === 1 && ev.pointerType === 'mouse') { RL.geo = RL.geo || snapGeo2(); RL.live2 = snap2(p, RL.pts2[0]).p; }
+  else return;
+  const geo = RL.geo; ruler2Append(); RL.geo = geo;
+}
+function ruler2Up(ev) {
+  if (ev.pointerId !== RL.id2) return;
+  RL.drag2 = -1; RL.id2 = null;
+  try { plan.releasePointerCapture(ev.pointerId); } catch (e) {}
+  ruler2Append();
+}
+function setRuler2(on) {
+  RL.on2 = on; RL.pts2 = []; RL.live2 = null; RL.drag2 = -1;
+  $('#tRuler2').setAttribute('aria-pressed', String(on));
+  plan.classList.toggle('ruling', on);
+  ruler2Append();
+}
+
+// in 3D: taps (not drags, which turn the camera) pick points on walls, appliances and the floor
+const hintDefault = () => SPACE === 'debara' ? 'Atinge geamul, ușa sau ușa unui aparat ca s-o deschizi; trage aparatele ca să le muți; rotește și apropie cu degetele sau cu mouse-ul'
+  : 'Atinge un obiect ca să-l alegi și trage-l ca să-l muți; atinge o foaie de geam ca s-o deschizi; rotește și apropie cu degetele sau cu mouse-ul';
+function ruler3Hit(ev) {
+  if (!C.root) return null;
+  pointerHit(ev);
+  const hits = ray.intersectObjects([C.root], true).filter(h => h.object.isMesh && h.object.visible && !h.object.userData.fan);
+  const faded = h => [].concat(h.object.material).every(m => m.transparent && m.opacity <= 0.32 && m !== C.M.winGlass);
+  const hit = hits.find(h => !faded(h)); if (!hit) return null;
+  // snap to a corner of the face that was hit, if one is within a few pixels on screen
+  const r = canvas.getBoundingClientRect(), pos = hit.object.geometry && hit.object.geometry.attributes.position;
+  let best = hit.point.clone(), k = '', bd = 14;
+  if (pos && hit.face) for (const i of [hit.face.a, hit.face.b, hit.face.c]) {
+    const v = new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(hit.object.matrixWorld), s = v.clone().project(camera);
+    const d = Math.hypot((s.x + 1) / 2 * r.width - (ev.clientX - r.left), (1 - s.y) / 2 * r.height - (ev.clientY - r.top));
+    if (d < bd) { bd = d; best = v; k = 'colț'; }
+  }
+  if (!k) best.set(Math.round(best.x * 10) / 10, Math.round(best.y * 10) / 10, Math.round(best.z * 10) / 10);
+  return { p: best, k };
+}
+function ruler3Pick(ev) {
+  const h = ruler3Hit(ev); if (!h) return;
+  if (RL.pts3.length >= 2) RL.pts3 = [];
+  RL.pts3.push(h.p); RL.hov3 = null; ruler3Draw();
+}
+function ruler3Hover(ev) {
+  if (ev.pointerType !== 'mouse' || RL.pts3.length !== 1 || ev.buttons) return;
+  const h = ruler3Hit(ev); RL.hov3 = h ? h.p : null; ruler3Draw();
+}
+function ruler3Draw() {
+  const g = C.rul; if (!g) return;
+  while (g.children.length) { const o = g.children.pop(); if (o.geometry) o.geometry.dispose(); }
+  const mat = C.rulM, pts = RL.pts3.slice(); if (pts.length === 1 && RL.hov3) pts.push(RL.hov3);
+  for (const p of RL.pts3) { const s = new THREE.Mesh(new THREE.SphereGeometry(1.3, 16, 12), mat.dot); s.position.copy(p); s.renderOrder = 999; g.add(s); }
+  if (pts.length === 2 && pts[0].distanceTo(pts[1]) > 0.05) {   // a thin rod, easier to see than a 1-pixel line
+    const L = pts[0].distanceTo(pts[1]), rod = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, L, 10), RL.pts3.length === 2 ? mat.dot : mat.live);
+    rod.position.copy(pts[0]).add(pts[1]).multiplyScalar(0.5);
+    rod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), pts[1].clone().sub(pts[0]).normalize());
+    rod.renderOrder = 998; g.add(rod);
+  }
+  need = true;
+}
+function ruler3Label() {
+  const box = $('#rulerLbl3');
+  const pts = RL.pts3.slice(); if (pts.length === 1 && RL.hov3) pts.push(RL.hov3);
+  if (!RL.on3 || pts.length < 2) { box.innerHTML = ''; return; }
+  const [a, b] = pts, mid = a.clone().add(b).multiplyScalar(0.5), s = mid.clone().project(camera);
+  if (s.z > 1) { box.innerHTML = ''; return; }
+  const dx = Math.abs(b.x - a.x), dz = Math.abs(b.z - a.z), dy = Math.abs(b.y - a.y);
+  const parts = [];
+  if (dx > 0.5 && (dz > 0.5 || dy > 0.5)) parts.push(`${fmt(dx)} stânga–dreapta pe plan`);
+  if (dz > 0.5 && (dx > 0.5 || dy > 0.5)) parts.push(`${fmt(dz)} sus–jos pe plan`);
+  if (dy > 0.5 && (dx > 0.5 || dz > 0.5)) parts.push(`${fmt(dy)} pe înălțime`);
+  const hs = `capete la ${fmt(a.y)} și ${fmt(b.y)} cm de pardoseală`;
+  const html = `<div class="lbl rl3"><span class="lt">${fmt(a.distanceTo(b))} cm</span><small>${parts.length ? parts.join(', ') + '; ' : ''}${hs}</small></div>`;
+  if (box.innerHTML !== html) box.innerHTML = html;
+  const el = box.firstChild, w = canvas.clientWidth, h = canvas.clientHeight;
+  el.style.left = ((s.x + 1) / 2 * w) + 'px'; el.style.top = ((1 - s.y) / 2 * h - 8) + 'px';
+}
+function setRuler3(on) {
+  RL.on3 = on; RL.pts3 = []; RL.hov3 = null; RL.tap3 = null;
+  $('#tRuler3').setAttribute('aria-pressed', String(on));
+  $('#hintTxt').textContent = on ? 'Riglă: atinge două puncte pe pereți, pe aparate sau pe pardoseală; capetele se prind de colțuri. A treia atingere începe din nou; rotirea camerei merge ca de obicei.' : hintDefault();
+  canvas.style.cursor = on ? 'crosshair' : '';
+  ruler3Draw(); ruler3Label(); need = true;
+}
+function setupRuler() {
+  $('#tRuler2').addEventListener('click', () => setRuler2(!RL.on2));
+  const b3 = $('#tRuler3');
+  if (!renderer) { b3.hidden = true; } else {
+    b3.addEventListener('click', () => setRuler3(!RL.on3));
+    C.rul = new THREE.Group(); scene.add(C.rul);
+    const acc = new THREE.Color(css('--accent') || '#0e9f86');
+    C.rulM = {
+      dot: new THREE.MeshBasicMaterial({ color: acc, depthTest: false, transparent: true }),
+      live: new THREE.MeshBasicMaterial({ color: acc, depthTest: false, transparent: true, opacity: 0.45 }),
+    };
+  }
+  window.addEventListener('keydown', ev => { if (ev.key === 'Escape') { if (RL.on3) setRuler3(false); if (RL.on2) setRuler2(false); } });
+}
 
 /* ---------- start ---------- */
 { const c = center(S); Object.assign(S, place(S, c.cx, c.cz)); }
@@ -2086,7 +2318,7 @@ setupPanel(); setupPlanDrag(); setupBalconyPanel();
 }
 document.querySelectorAll('[data-space]').forEach(b => b.addEventListener('click', () => { if (b.dataset.space !== SPACE) setSpace(b.dataset.space); }));
 if (renderer) {
-  initScene(); setupDrag();
+  initScene(); setupDrag(); setupRuler();
   controls = new THREE.OrbitControls(camera, canvas);
   controls.enableDamping = true; controls.dampingFactor = 0.12; controls.maxPolarAngle = Math.PI * 0.495; controls.minDistance = 60; controls.maxDistance = 1600;
   controls.addEventListener('change', () => { need = true; });
@@ -2099,8 +2331,9 @@ if (renderer) {
   setInterval(() => { if (controls && controls.enableDamping) { if (controls.update()) need = true; } }, 1000 / 60);
   requestAnimationFrame(loop);
 }
+if (!renderer) setupRuler();
 setSpace(SPACE, true);
-window.__debara = { S, CUR, checks, place, rect, dims, camera, get controls() { return controls; }, get B() { return B; }, get space() { return SPACE; }, checksB, setSpace };
+window.__debara = { RL, setRuler2, setRuler3, S, CUR, checks, place, rect, dims, camera, get controls() { return controls; }, get B() { return B; }, get space() { return SPACE; }, checksB, setSpace };
 })();
 </script>
 
